@@ -187,9 +187,9 @@ jobs:
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           version="${TAG#v}"
-          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
           # arm64 builds run under QEMU emulation on the amd64 runner.
-          docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3 --install arm64
+          docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
           docker buildx create --use --name rush-mcp
           tags=(--tag "$image:$version")
           if [[ "$TAG" != *-* ]]; then
