@@ -1338,6 +1338,7 @@ dependencies = [
  "futures-core",
  "futures-util",
  "http",
+ "regex",
  "reqwest",
  "rmcp",
  "schemars",

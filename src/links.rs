@@ -3,6 +3,8 @@
 //! Every link carries `tenant=` so it opens in the right tenant (the UI
 //! switches to it if the user has access).
 
+use regex::Regex;
+use std::sync::OnceLock;
 use url::Url;
 
 use crate::time::Window;
@@ -56,7 +58,7 @@ impl Links {
             q.clear();
             for (k, v) in params {
                 if !v.is_empty() {
-                    q.append_pair(k, v);
+                    q.append_pair(k, if *k == "q" { safe_query(v) } else { v });
                 }
             }
             if let Some(t) = &self.tenant {
@@ -173,6 +175,16 @@ impl Links {
     }
 }
 
+fn safe_query(value: &str) -> &str {
+    static SENSITIVE: OnceLock<Regex> = OnceLock::new();
+    let pattern = SENSITIVE.get_or_init(|| Regex::new(r#"(?i)(?:password|passwd|token|api[_-]?key|client[_-]?secret|authorization|dsn|secret)["'\s]*[:=]|\bBearer\s+\S+|://[^\s/]+:[^\s/]+@|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:rush_(?:qry|ing)_[A-Za-z0-9]{32,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{40,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16})\b"#).expect("valid sensitive query pattern"));
+    if pattern.is_match(value) {
+        "[sensitive query omitted]"
+    } else {
+        value
+    }
+}
+
 fn urlencode_path(segment: &str) -> String {
     url::form_urlencoded::byte_serialize(segment.as_bytes())
         .collect::<String>()
@@ -286,6 +298,28 @@ mod tests {
         let abs = links().explore(Signal::Spans, "", &window(false), None);
         assert!(abs.contains("from=2026-10-18T10%3A00%3A00Z&to=2026-10-18T11%3A00%3A00Z"));
         assert!(!abs.contains("q="));
+    }
+
+    #[test]
+    fn links_never_put_credentials_in_query_strings() {
+        for query in [
+            "api_key=abc123",
+            "sk_live_12345678901234567890",
+            "Bearer abc123",
+            "AKIAABCDEFGHIJKLMNOP",
+        ] {
+            for link in [
+                links().explore(Signal::Logs, query, &window(true), None),
+                links().metrics(query, &window(true)),
+            ] {
+                let url = Url::parse(&link).unwrap();
+                assert_eq!(
+                    url.query_pairs().find(|(key, _)| key == "q").unwrap().1,
+                    "[sensitive query omitted]"
+                );
+                assert!(!link.contains(query));
+            }
+        }
     }
 
     #[test]
