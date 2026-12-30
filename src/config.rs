@@ -79,9 +79,7 @@ pub struct Config {
     #[arg(long = "base-path", env = "RUSH_MCP_BASE_PATH", default_value = "/mcp")]
     pub base_path: String,
 
-    /// Bearer token clients must send to use the server's own API key in HTTP
-    /// mode. Required with --api-key when listening on a non-loopback address
-    /// or when --allowed-hosts names a non-loopback host.
+    /// Bearer token clients must send to use the server's own API key in HTTP mode.
     #[arg(
         long = "server-token",
         env = "RUSH_MCP_SERVER_TOKEN",
@@ -174,23 +172,17 @@ impl Config {
             Transport::Stdio if !has_key => {
                 Err("stdio mode needs an API key: set RUSH_API_KEY or RUSH_API_KEY_FILE".into())
             }
-            Transport::Http if has_key && self.server_token.is_none() && !self.local_only() => Err(
-                "refusing to share the server's API key on a non-loopback address or \
-                 --allowed-hosts name without RUSH_MCP_SERVER_TOKEN; set a token or have \
-                 clients send their own key"
-                    .into(),
-            ),
+            Transport::Http
+                if has_key
+                    && self
+                        .server_token
+                        .as_deref()
+                        .is_none_or(|token| token.trim().is_empty()) =>
+            {
+                Err("HTTP mode needs RUSH_MCP_SERVER_TOKEN to share the server's API key; set a token or have clients send their own key".into())
+            }
             _ => Ok(()),
         }
-    }
-
-    /// Only local clients can reach the server: a loopback listen address and
-    /// no allowed Host that a reverse proxy could forward from the network.
-    fn local_only(&self) -> bool {
-        self.listen.ip().is_loopback()
-            && self.allowed_hosts.iter().all(|h| {
-                Url::parse(&format!("http://{}", h.trim())).is_ok_and(|u| is_loopback_host(&u))
-            })
     }
 }
 
@@ -256,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn http_mode_refuses_to_share_a_key_publicly_without_a_token() {
+    fn http_mode_requires_a_token_to_share_a_key_even_on_loopback() {
         let base = [
             "--url",
             "https://r.example.com",
@@ -268,34 +260,27 @@ mod tests {
         let mut public = base.to_vec();
         public.extend(["--listen", "0.0.0.0:8090"]);
         assert!(parse(&public).validate().is_err());
-        public.extend(["--server-token", "t"]);
-        parse(&public).validate().unwrap();
-        // Loopback, or no shared key at all, is fine.
-        parse(&base).validate().unwrap();
+        // A proxy can forward remote requests to a loopback listener.
+        assert!(parse(&base).validate().is_err());
+        let mut local_with_token = base.to_vec();
+        local_with_token.extend(["--server-token", "t"]);
+        parse(&local_with_token).validate().unwrap();
+        let mut blank_token = base.to_vec();
+        blank_token.extend(["--server-token", "  "]);
+        assert!(parse(&blank_token).validate().is_err());
         let mut local_hosts = base.to_vec();
         local_hosts.extend(["--allowed-hosts", "localhost:8090,127.0.0.1,[::1]"]);
-        parse(&local_hosts).validate().unwrap();
-        // A loopback bind behind a reverse proxy is still public.
+        assert!(parse(&local_hosts).validate().is_err());
         let mut proxied = base.to_vec();
         proxied.extend(["--allowed-hosts", "localhost,mcp.corp"]);
         assert!(
             parse(&proxied)
                 .validate()
                 .unwrap_err()
-                .contains("allowed-hosts")
+                .contains("SERVER_TOKEN")
         );
         proxied.extend(["--server-token", "t"]);
         parse(&proxied).validate().unwrap();
-        parse(&[
-            "--url",
-            "https://r.example.com",
-            "--transport",
-            "http",
-            "--listen",
-            "0.0.0.0:8090",
-        ])
-        .validate()
-        .unwrap();
     }
 
     #[test]
