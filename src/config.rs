@@ -67,6 +67,10 @@ pub struct Config {
     #[arg(long, env = "RUSH_MCP_LISTEN", default_value = "127.0.0.1:8090")]
     pub listen: SocketAddr,
 
+    /// Permit a non-loopback HTTP listener only behind a TLS proxy on a trusted network.
+    #[arg(long, env = "RUSH_MCP_ALLOW_PUBLIC_HTTP", default_value_t = false)]
+    pub allow_public_http: bool,
+
     /// Maximum number of concurrent HTTP MCP sessions.
     #[arg(long, env = "RUSH_MCP_MAX_HTTP_SESSIONS", default_value_t = 256)]
     pub max_http_sessions: usize,
@@ -167,6 +171,12 @@ impl Config {
         if self.max_http_sessions_per_key == 0 {
             return Err("--max-http-sessions-per-key must be positive".into());
         }
+        if self.transport == Transport::Http
+            && !self.listen.ip().is_loopback()
+            && !self.allow_public_http
+        {
+            return Err("refusing plain HTTP on a non-loopback address; bind to loopback or set --allow-public-http only behind a TLS proxy on a trusted network".into());
+        }
         let has_key = self.api_key.is_some() || self.api_key_file.is_some();
         match self.transport {
             Transport::Stdio if !has_key => {
@@ -260,6 +270,10 @@ mod tests {
         let mut public = base.to_vec();
         public.extend(["--listen", "0.0.0.0:8090"]);
         assert!(parse(&public).validate().is_err());
+        public.push("--allow-public-http");
+        assert!(parse(&public).validate().is_err());
+        public.extend(["--server-token", "t"]);
+        parse(&public).validate().unwrap();
         // A proxy can forward remote requests to a loopback listener.
         assert!(parse(&base).validate().is_err());
         let mut local_with_token = base.to_vec();
@@ -281,6 +295,28 @@ mod tests {
         );
         proxied.extend(["--server-token", "t"]);
         parse(&proxied).validate().unwrap();
+        parse(&[
+            "--url",
+            "https://r.example.com",
+            "--transport",
+            "http",
+            "--listen",
+            "0.0.0.0:8090",
+            "--allow-public-http",
+        ])
+        .validate()
+        .unwrap();
+    }
+
+    #[test]
+    fn public_http_requires_an_explicit_proxy_opt_in() {
+        let base = ["--url", "https://r.example.com", "--transport", "http"];
+        parse(&base).validate().unwrap();
+        let mut public = base.to_vec();
+        public.extend(["--listen", "0.0.0.0:8090"]);
+        assert!(parse(&public).validate().unwrap_err().contains("TLS proxy"));
+        public.push("--allow-public-http");
+        parse(&public).validate().unwrap();
     }
 
     #[test]
