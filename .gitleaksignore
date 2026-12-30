@@ -1,0 +1,3 @@
+# Synthetic sequential values in links_never_put_credentials_in_query_strings.
+49f2446cdf44dfffeaf248994ca1cff2a57d8226:src/links.rs:stripe-access-token:307
+49f2446cdf44dfffeaf248994ca1cff2a57d8226:src/links.rs:aws-access-token:309
