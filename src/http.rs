@@ -106,7 +106,7 @@ impl AuthState {
 struct AuthPolicy {
     /// The server has its own API key that requests may fall back to.
     server_key: bool,
-    /// Token required to use that key. `None` only on loopback (see Config::validate).
+    /// Token required to use that key in HTTP mode.
     server_token: Option<String>,
 }
 
@@ -137,9 +137,8 @@ fn decide(policy: &AuthPolicy, headers: &HeaderMap) -> Decision {
                 Decision::ServerKey
             }
             Some(_) => Decision::Reject("invalid server token"),
-            None => Decision::ServerKey,
+            None => Decision::Reject("server token is not configured"),
         },
-        None if policy.server_key && policy.server_token.is_none() => Decision::ServerKey,
         _ if policy.server_key => {
             Decision::Reject("send the server token as Authorization: Bearer <token>")
         }
@@ -381,12 +380,19 @@ mod tests {
     }
 
     #[test]
-    fn loopback_without_a_token_may_use_the_server_key() {
+    fn a_missing_server_token_never_opens_the_server_key() {
         let policy = AuthPolicy {
             server_key: true,
             server_token: None,
         };
-        assert_eq!(decide(&policy, &headers(None)), Decision::ServerKey);
+        assert!(matches!(
+            decide(&policy, &headers(None)),
+            Decision::Reject(_)
+        ));
+        assert!(matches!(
+            decide(&policy, &headers(Some("Bearer guess"))),
+            Decision::Reject(_)
+        ));
     }
 
     #[test]
