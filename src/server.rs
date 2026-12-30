@@ -362,13 +362,15 @@ impl ServerHandler for RushMcp {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
         let mut resources = Vec::new();
-        if self.state.toolsets.contains(&Toolset::Core) {
+        if self.tool_router.get("get_context").is_some() {
             resources.push(
                 Resource::new(CONTEXT_URI, "context")
                     .with_title("Rush context")
                     .with_description("Tenant, identity, enabled features and toolsets, and last-hour volumes (same as get_context).")
                     .with_mime_type("application/json"),
             );
+        }
+        if self.tool_router.get("list_services").is_some() {
             resources.push(
                 Resource::new(SERVICES_URI, "services")
                     .with_title("Rush services")
@@ -386,15 +388,12 @@ impl ServerHandler for RushMcp {
     ) -> Result<ReadResourceResponse, ErrorData> {
         let unknown =
             || ErrorData::resource_not_found(format!("unknown resource {}", request.uri), None);
-        if !self.state.toolsets.contains(&Toolset::Core) {
-            return Err(unknown());
-        }
         let result = match request.uri.as_str() {
-            CONTEXT_URI => self
+            CONTEXT_URI if self.tool_router.get("get_context").is_some() => self
                 .get_context(context)
                 .await
                 .map(|Json(env)| serde_json::to_string(&env)),
-            SERVICES_URI => self
+            SERVICES_URI if self.tool_router.get("list_services").is_some() => self
                 .list_services(
                     Parameters(crate::tools::core::ListServicesArgs {
                         contains: None,

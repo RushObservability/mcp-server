@@ -435,6 +435,48 @@ async fn resources_return_tool_output_as_json() {
 }
 
 #[tokio::test]
+async fn disabled_core_tools_cannot_be_read_as_resources() {
+    let rush = MockServer::start().await;
+    let client = connect(
+        &rush,
+        &["--toolsets", "core", "--enable-tools", "search_logs"],
+    )
+    .await;
+    assert!(client.list_all_resources().await.unwrap().is_empty());
+    for uri in ["rush://context", "rush://services"] {
+        assert!(
+            client
+                .read_resource(ReadResourceRequestParams::new(uri))
+                .await
+                .is_err(),
+            "{uri} must follow the tool allowlist"
+        );
+    }
+    client.cancel().await.unwrap();
+
+    let client = connect(
+        &rush,
+        &["--toolsets", "core", "--disable-tools", "list_services"],
+    )
+    .await;
+    let uris: Vec<String> = client
+        .list_all_resources()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.uri.to_string())
+        .collect();
+    assert_eq!(uris, ["rush://context"]);
+    assert!(
+        client
+            .read_resource(ReadResourceRequestParams::new("rush://services"))
+            .await
+            .is_err()
+    );
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
 async fn monitors_are_listed_worst_first_and_previews_explain_missing_write_access() {
     let rush = MockServer::start().await;
     Mock::given(path("/api/v1/monitors"))

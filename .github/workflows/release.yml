@@ -1,12 +1,11 @@
 name: Release MCP server
 
-# Like query-api: merging a version bump in Cargo.toml to main tags and publishes
-# that version. Run it by hand on main to retry a release that failed.
+# Merging a version bump in Cargo.toml to main tags and publishes that version.
+# Re-run a failed main workflow run to retry a release.
 on:
   push:
     branches: [main]
     paths: [Cargo.toml]
-  workflow_dispatch:
 
 permissions:
   contents: read
