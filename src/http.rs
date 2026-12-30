@@ -106,7 +106,7 @@ impl AuthState {
 struct AuthPolicy {
     /// The server has its own API key that requests may fall back to.
     server_key: bool,
-    /// Token required to use that key. `None` only on loopback (see Config::validate).
+    /// Token required to use that key in HTTP mode.
     server_token: Option<String>,
 }
 
@@ -137,9 +137,8 @@ fn decide(policy: &AuthPolicy, headers: &HeaderMap) -> Decision {
                 Decision::ServerKey
             }
             Some(_) => Decision::Reject("invalid server token"),
-            None => Decision::ServerKey,
+            None => Decision::Reject("server token is not configured"),
         },
-        None if policy.server_key && policy.server_token.is_none() => Decision::ServerKey,
         _ if policy.server_key => {
             Decision::Reject("send the server token as Authorization: Bearer <token>")
         }
@@ -280,6 +279,7 @@ pub async fn serve(state: Arc<AppState>, config: &Config) -> anyhow::Result<()> 
 
 fn app(state: Arc<AppState>, config: &Config, shutdown: &CancellationToken) -> Router {
     let mut http_config = StreamableHttpServerConfig::default();
+    http_config = http_config.enforce_origin_validation();
     http_config.json_response = true;
     http_config.cancellation_token = shutdown.child_token();
     if !config.allowed_hosts.is_empty() {
@@ -380,12 +380,19 @@ mod tests {
     }
 
     #[test]
-    fn loopback_without_a_token_may_use_the_server_key() {
+    fn a_missing_server_token_never_opens_the_server_key() {
         let policy = AuthPolicy {
             server_key: true,
             server_token: None,
         };
-        assert_eq!(decide(&policy, &headers(None)), Decision::ServerKey);
+        assert!(matches!(
+            decide(&policy, &headers(None)),
+            Decision::Reject(_)
+        ));
+        assert!(matches!(
+            decide(&policy, &headers(Some("Bearer guess"))),
+            Decision::Reject(_)
+        ));
     }
 
     #[test]
@@ -648,5 +655,78 @@ mod tests {
         assert!(constant_time_eq(b"abc", b"abc"));
         assert!(!constant_time_eq(b"abc", b"abd"));
         assert!(!constant_time_eq(b"abc", b"abcd"));
+    }
+
+    #[tokio::test]
+    async fn browser_origins_must_be_allowlisted() {
+        let api = wiremock::MockServer::start().await;
+        let config = <Config as clap::Parser>::try_parse_from([
+            "rush-mcp",
+            "--url",
+            &api.uri(),
+            "--api-key",
+            "rush_qry_test",
+            "--server-token",
+            "test-token",
+            "--transport",
+            "http",
+            "--allowed-origins",
+            "https://trusted.example:443",
+        ])
+        .unwrap();
+        let client = RushClient::new(
+            api.uri().parse().unwrap(),
+            crate::client::KeySource::Static("rush_qry_test".into()),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let state = Arc::new(AppState::for_tests(
+            client,
+            api.uri().parse().unwrap(),
+            vec![],
+        ));
+        let mut no_allowlist = config.clone();
+        no_allowlist.allowed_origins.clear();
+        let no_allowlist_addr =
+            listen(app(state.clone(), &no_allowlist, &CancellationToken::new())).await;
+        let addr = listen(app(state, &config, &CancellationToken::new())).await;
+        let body = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"}
+            }
+        });
+        let http = reqwest::Client::new();
+        let call = |addr: std::net::SocketAddr, origin: &'static str| {
+            http.post(format!("http://{addr}/mcp"))
+                .header(header::HOST, "localhost")
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .header(header::ORIGIN, origin)
+                .bearer_auth("test-token")
+                .json(&body)
+                .send()
+        };
+        assert_eq!(
+            call(no_allowlist_addr, "https://untrusted.example:443")
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        assert_eq!(
+            call(addr, "https://untrusted.example:443")
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        assert_eq!(
+            call(addr, "https://trusted.example:443")
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
     }
 }
